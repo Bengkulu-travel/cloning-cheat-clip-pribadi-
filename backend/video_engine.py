@@ -639,6 +639,45 @@ def is_valid_mp4(file_path: Union[str, Path]) -> bool:
     return False
 
 
+def has_video_stream(file_path: Union[str, Path]) -> bool:
+    """
+    Returns False when the file has no real video stream (e.g. an audio-only download
+    that yt-dlp produced because no video format was available from the current IP).
+    Cover-art "video" streams (attached pictures) are ignored. If ffprobe itself is not
+    available the check is skipped (returns True) so behaviour matches the old logic.
+    """
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-select_streams", "v",
+                "-show_entries", "stream=codec_type:stream_disposition=attached_pic",
+                "-of", "json",
+                str(file_path),
+            ],
+            capture_output=True, text=True, timeout=8,
+        )
+    except FileNotFoundError:
+        return True
+    except Exception:
+        return True
+    if res.returncode != 0:
+        return False
+    try:
+        streams = (json.loads(res.stdout or "{}").get("streams") or [])
+    except Exception:
+        return True
+    for st in streams:
+        if st.get("codec_type") == "video" and not (st.get("disposition") or {}).get("attached_pic"):
+            return True
+    return False
+
+
+def is_valid_video_clip(file_path: Union[str, Path]) -> bool:
+    """A downloaded clip is only usable if it is a readable media file AND contains video."""
+    return is_valid_mp4(file_path) and has_video_stream(file_path)
+
+
 def get_video_file_metadata(file_path: Union[str, Path]) -> Dict[str, Any]:
     """
     Extracts duration, dimensions, FPS, and stream metadata for a local video file.
@@ -1112,7 +1151,7 @@ def download_clip_segment(
             str(output_path)
         ]
         res = _run_subproc(slice_cmd, timeout=slice_timeout)
-        if output_path.exists() and is_valid_mp4(output_path):
+        if output_path.exists() and is_valid_video_clip(output_path):
             return str(output_path)
         if output_path.exists():
             try:
@@ -1245,7 +1284,7 @@ def download_clip_segment(
 
                 proc.stdout.close()
                 ret = proc.wait()
-                if ret == 0 and output_path.exists() and is_valid_mp4(output_path):
+                if ret == 0 and output_path.exists() and is_valid_video_clip(output_path):
                     if progress_callback:
                         progress_callback({
                             "percent": 100.0,
@@ -1326,7 +1365,7 @@ def download_clip_segment(
                         str(output_path)
                     ]
                     trim_res = _run_subproc(trim_cmd, timeout=trim_timeout)
-                    if trim_res.returncode == 0 and is_valid_mp4(output_path):
+                    if trim_res.returncode == 0 and is_valid_video_clip(output_path):
                         logger.info(f"Successfully trimmed stream URLs with FFmpeg ({mode_label}): {output_path} ({output_path.stat().st_size} bytes)")
                         return str(output_path)
                     else:
@@ -1378,7 +1417,7 @@ def download_clip_segment(
                 ]
                 timeout_720p = max(25, min(50, int(clip_duration * 1.0) + 15))
                 res_720p = _run_subproc(cmd_720p, timeout=timeout_720p)
-                if res_720p.returncode == 0 and is_valid_mp4(output_path):
+                if res_720p.returncode == 0 and is_valid_video_clip(output_path):
                     logger.info(f"Successfully downloaded 720p fallback section ({mode_label}): {output_path} ({output_path.stat().st_size} bytes)")
                     return str(output_path)
                 if output_path.exists():
@@ -1424,7 +1463,7 @@ def download_clip_segment(
                 ]
                 timeout_480p = max(20, min(35, int(clip_duration * 0.8) + 10))
                 res_480p = _run_subproc(cmd_480p, timeout=timeout_480p)
-                if res_480p.returncode == 0 and is_valid_mp4(output_path):
+                if res_480p.returncode == 0 and is_valid_video_clip(output_path):
                     logger.info(f"Successfully downloaded 480p fallback section ({mode_label}): {output_path} ({output_path.stat().st_size} bytes)")
                     return str(output_path)
                 if output_path.exists():
